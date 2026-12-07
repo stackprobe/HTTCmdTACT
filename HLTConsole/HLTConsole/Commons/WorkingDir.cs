@@ -34,7 +34,8 @@ namespace HLTStudio.Commons
 				{
 					try
 					{
-						Directory.Delete(this.Dir, true);
+						//Directory.Delete(this.Dir, true); // del @ 2026.12.7
+						SCommon.DeletePath(this.Dir);
 					}
 					catch (Exception ex)
 					{
@@ -51,6 +52,15 @@ namespace HLTStudio.Commons
 			return Path.Combine(GetTMPDir(), GetRootDirLocalName());
 		}
 
+		/// <summary>
+		/// 空白を含まない安全な一時作業用ディレクトリのパスを取得する。
+		/// Windows XP まではパスに 8.3 形式が使用され、標準的な環境では事実上空白を含まない状態が保たれていた。
+		/// 既存コードに空白がないことを前提としているものがあるため一律に空白を含むパスを除外している。
+		/// GetShortPathName は、短縮名になる保証が無いため使用しない。
+		/// 権限の問題を避けるため C:\Windows\Temp などを避け、TMP TEMP 以外では ProgramData を候補とする。
+		/// .bat でも問題なく扱えるように IsFairFullPath を満たすことを要件とする。(安全なパス)
+		/// </summary>
+		/// <returns>一時作業用ディレクトリのパス</returns>
 		private static string GetTMPDir()
 		{
 			foreach (string envName in new string[] { "TMP", "TEMP", "ProgramData" })
