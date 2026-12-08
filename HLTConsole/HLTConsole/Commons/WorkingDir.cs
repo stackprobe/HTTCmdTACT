@@ -70,7 +70,7 @@ namespace HLTStudio.Commons
 				if (
 					!string.IsNullOrEmpty(dir) &&
 					SCommon.IsFairFullPath(dir) &&
-					!dir.Contains('\u0020') && !dir.Contains('\u3000') && // 空白を含まないこと。
+					!dir.Contains('\u0020') && !dir.Contains('\u3000') && // 空白を含まないこと。(全角スペースもバッチファイルでは引数の区切り文字として扱われる場合がある)
 					Directory.Exists(dir)
 					)
 					return dir;

@@ -68,11 +68,17 @@
     <Compile Include="ContentExtension.cs" />
     <Compile Include="ContentTypeCollection.cs" />
     <Compile Include="Extensions.cs" />
+    <Compile Include="ScheduleServer.cs" />
+    <Compile Include="Schedules\Schedule_DummyTue0230am.cs" />
+    <Compile Include="Schedules\Schedule_Dummy1m.cs" />
+    <Compile Include="Schedules\Schedule_Dummy45s.cs" />
+    <Compile Include="ScheduleUtility.cs" />
     <Compile Include="Tools\AESCipher.cs" />
     <Compile Include="Tools\CsvFileReader.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="Tools\CtrCipher.cs" />
+    <Compile Include="TwinServerSyncrhonizer.cs" />
     <Compile Include="WebServices\HTTPBodyOutputStream.cs" />
     <Compile Include="WebServices\HTTPServer.cs" />
     <Compile Include="WebServices\HTTPServerChannel.cs" />
