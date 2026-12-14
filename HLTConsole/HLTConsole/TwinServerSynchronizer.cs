@@ -70,7 +70,7 @@ namespace HLTStudio
 			{
 				this.PrimaryCheckpointMutex.ReleaseMutex();
 
-				int wsiCount = WindowsSessionInstanceCounter.GetCount();
+				int wsiCount = this.WSICounter.GetCount();
 				if (wsiCount == 1)
 				{
 					ProcMain.WriteLog("One server instance detected. Proceeding without waiting for standby.");
@@ -119,6 +119,7 @@ namespace HLTStudio
 			private const int INSTANCE_SLOT_COUNT_MAX = 30; // rough limit
 
 			private Mutex OwnedMutex;
+			private int OwnedSlotNo;
 
 			public WindowsSessionInstanceCounter()
 			{
@@ -131,6 +132,7 @@ namespace HLTStudio
 						if (mutex.WaitOne(0))
 						{
 							this.OwnedMutex = mutex;
+							this.OwnedSlotNo = slotNo;
 							return;
 						}
 						mutex.Dispose();
@@ -139,7 +141,7 @@ namespace HLTStudio
 				});
 			}
 
-			public static int GetCount()
+			public int GetCount()
 			{
 				int count = 0;
 
@@ -147,6 +149,12 @@ namespace HLTStudio
 				{
 					for (int slotNo = 1; slotNo <= INSTANCE_SLOT_COUNT_MAX; slotNo++)
 					{
+						if (slotNo == this.OwnedSlotNo)
+						{
+							count++;
+							continue;
+						}
+
 						using (Mutex mutex = SCommon.CreateHandle_m.CreateMutex(GetInstanceSlotMutexName(slotNo)))
 						{
 							if (mutex.WaitOne(0))
@@ -174,6 +182,7 @@ namespace HLTStudio
 						this.OwnedMutex.ReleaseMutex();
 						this.OwnedMutex.Dispose();
 						this.OwnedMutex = null;
+						this.OwnedSlotNo = 0;
 					}
 				});
 			}
