@@ -19,12 +19,21 @@ namespace HLTStudio
 		private Mutex PrimaryCheckpointMutex;
 		private Mutex SynchronizationMutex;
 		private EventWaitHandle PrimaryCheckpointReachedEvent;
+		private WindowsSessionInstanceCounter WSICounter;
 
 		public TwinServerSynchronizer()
 		{
 			this.PrimaryCheckpointMutex = SCommon.CreateHandle_m.CreateMutex(PRIMARY_CHECKPOINT_MUTEX_NAME);
 			this.SynchronizationMutex = SCommon.CreateHandle_m.CreateMutex(SYNCHRONIZATION_MUTEX_NAME);
 			this.PrimaryCheckpointReachedEvent = SCommon.CreateHandle_m.CreateNamedEvent(PRIMARY_CHECKPOINT_REACHED_EVENT_NAME);
+
+			ProcMain.WriteLog("Waiting to register this server instance.");
+
+			this.SynchronizationMutex.WaitOne();
+			this.WSICounter = new WindowsSessionInstanceCounter();
+			this.SynchronizationMutex.ReleaseMutex();
+
+			ProcMain.WriteLog("Server instance registered.");
 		}
 
 		public void WaitForSyncIfNeeded()
@@ -47,7 +56,7 @@ namespace HLTStudio
 		/// <summary>
 		/// ★2サーバー同期処理
 		/// 副サーバーから主サーバーに待機を要求し、主サーバーが待機している間に指定された同期処理を実行します。
-		/// 待機を要求する相手のサーバーは稼働している必要があります。
+		/// 待機を要求する相手のサーバーが停止している場合は同期しつつ、そのまま実行します。
 		/// 主サーバーから呼び出し、副サーバーを待機させた状態で同期処理を実行することもできます。
 		/// </summary>
 		/// <param name="routine">同期処理</param>
@@ -60,6 +69,15 @@ namespace HLTStudio
 			while (this.PrimaryCheckpointMutex.WaitOne(0))
 			{
 				this.PrimaryCheckpointMutex.ReleaseMutex();
+
+				int wsiCount = WindowsSessionInstanceCounter.GetCount();
+				if (wsiCount == 1)
+				{
+					ProcMain.WriteLog("One server instance detected. Proceeding without waiting for standby.");
+
+					break;
+				}
+
 				this.PrimaryCheckpointReachedEvent.WaitOne(2000); // rough limit
 			}
 
@@ -85,10 +103,95 @@ namespace HLTStudio
 				this.PrimaryCheckpointMutex.Dispose();
 				this.SynchronizationMutex.Dispose();
 				this.PrimaryCheckpointReachedEvent.Dispose();
+				this.WSICounter.Dispose();
 
 				this.PrimaryCheckpointMutex = null;
 				this.SynchronizationMutex = null;
 				this.PrimaryCheckpointReachedEvent = null;
+				this.WSICounter = null;
+			}
+		}
+
+		private class WindowsSessionInstanceCounter : IDisposable
+		{
+			private const string COUNTER_MUTEX_NAME = "HTTCmdTACT_WindowsSessionInstanceCounter_COUNTER_MUTEX_NAME_{a4ac40f9-c871-42fc-932e-822659b844f4}";
+			private const string INSTANCE_SLOT_MUTEX_NAME_PREFIX = "HTTCmdTACT_WindowsSessionInstanceCounter_INSTANCE_SLOT_MUTEX_NAME_PREFIX_{7538cda8-7007-4048-88e6-7293fd4ee478}";
+			private const int INSTANCE_SLOT_COUNT_MAX = 30; // rough limit
+
+			private Mutex OwnedMutex;
+
+			public WindowsSessionInstanceCounter()
+			{
+				Atomic(() =>
+				{
+					for (int slotNo = 1; slotNo <= INSTANCE_SLOT_COUNT_MAX; slotNo++)
+					{
+						Mutex mutex = SCommon.CreateHandle_m.CreateMutex(GetInstanceSlotMutexName(slotNo));
+
+						if (mutex.WaitOne(0))
+						{
+							this.OwnedMutex = mutex;
+							return;
+						}
+						mutex.Dispose();
+					}
+					throw new InvalidOperationException("インスタンスが多すぎます。");
+				});
+			}
+
+			public static int GetCount()
+			{
+				int count = 0;
+
+				Atomic(() =>
+				{
+					for (int slotNo = 1; slotNo <= INSTANCE_SLOT_COUNT_MAX; slotNo++)
+					{
+						using (Mutex mutex = SCommon.CreateHandle_m.CreateMutex(GetInstanceSlotMutexName(slotNo)))
+						{
+							if (mutex.WaitOne(0))
+								mutex.ReleaseMutex();
+							else
+								count++;
+						}
+					}
+				});
+
+				return count;
+			}
+
+			private static string GetInstanceSlotMutexName(int slotNo)
+			{
+				return $"{INSTANCE_SLOT_MUTEX_NAME_PREFIX}_{slotNo}";
+			}
+
+			public void Dispose()
+			{
+				Atomic(() =>
+				{
+					if (this.OwnedMutex != null)
+					{
+						this.OwnedMutex.ReleaseMutex();
+						this.OwnedMutex.Dispose();
+						this.OwnedMutex = null;
+					}
+				});
+			}
+
+			private static void Atomic(Action routine)
+			{
+				using (Mutex m = SCommon.CreateHandle_m.CreateMutex(COUNTER_MUTEX_NAME))
+				{
+					m.WaitOne();
+					try
+					{
+						routine();
+					}
+					finally
+					{
+						m.ReleaseMutex();
+					}
+				}
 			}
 		}
 	}
