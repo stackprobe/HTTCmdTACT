@@ -69,7 +69,7 @@ namespace HLTStudio
 
 			// 複数のサーバーを起動していた場合、全て停止できるようにマニュアル・リセットとする。
 			using (EventWaitHandle evStop = new EventWaitHandle(false, EventResetMode.ManualReset, Consts.SERVER_STOP_EVENT_NAME))
-			using (TwinServerSyncrhonizer.Self = new TwinServerSyncrhonizer())
+			using (TwinServerSynchronizer.Self = new TwinServerSynchronizer())
 			{
 				HTTPServer hs = new HTTPServer()
 				{
