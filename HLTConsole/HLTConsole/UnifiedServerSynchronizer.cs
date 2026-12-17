@@ -12,194 +12,180 @@ namespace HLTStudio
 	{
 		public static UnifiedServerSynchronizer Self;
 
-		private const string PRIMARY_CHECKPOINT_MUTEX_NAME = "HTTCmdTACT_PRIMARY_CHECKPOINT_MUTEX_NAME_{73d5c566-32ee-44bd-828d-32c7b70eccbb}";
-		private const string SYNCHRONIZATION_MUTEX_NAME = "HTTCmdTACT_SYNCHRONIZATION_MUTEX_NAME_{f51b5cb6-b741-481d-97de-acdaa711468a}";
-		private const string PRIMARY_CHECKPOINT_REACHED_EVENT_NAME = "HTTCmdTACT_PRIMARY_CHECKPOINT_REACHED_EVENT_NAME_{d1203149-ee87-4b9c-9212-88436c92c320}";
+		private const string INSTANCE_SLOT_MUTEX_NAME_PREFIX = "HTTCmdTACT_INSTANCE_SLOT_MUTEX_NAME_PREFIX_{deb50424-ecaf-4913-9647-8f5590eb59dc}";
+		private const string CHECKPOINT_MUTEX_NAME_PREFIX = "HTTCmdTACT_CHECKPOINT_MUTEX_NAME_PREFIX_{2e000be2-5d2d-437f-9c7e-62f54b43b685}";
+		private const string STANDBY_MUTEX_NAME_PREFIX = "HTTCmdTACT_STANDBY_MUTEX_NAME_PREFIX_{72e780d1-9666-4d85-96c7-6f4131c6b502}";
+		private const string COORDINATOR_MUTEX_NAME = "HTTCmdTACT_COORDINATOR_MUTEX_NAME_{f59b7c39-282f-4c6b-b1e6-07b0b8d08c39}";
+		private const string CHECKPOINT_REACHED_EVENT_NAME = "HTTCmdTACT_CHECKPOINT_REACHED_EVENT_NAME_{562c10f6-ca96-46eb-bce8-3b077ea186cd}";
+		private const int INSTANCE_SLOT_COUNT_MAX = 30; // rough limit
 
-		private Mutex PrimaryCheckpointMutex;
-		private Mutex SynchronizationMutex;
-		private EventWaitHandle PrimaryCheckpointReachedEvent;
-		private WindowsSessionInstanceCounter WSICounter;
+		private Mutex InstanceSlotMutex;
+		private Mutex CheckpointMutex;
+		private Mutex StandbyMutex;
+		private int InstanceSlotIndex;
+		private EventWaitHandle CheckpointReachedEvent;
 
 		public UnifiedServerSynchronizer()
 		{
-			this.PrimaryCheckpointMutex = SCommon.CreateHandle_m.CreateMutex(PRIMARY_CHECKPOINT_MUTEX_NAME);
-			this.SynchronizationMutex = SCommon.CreateHandle_m.CreateMutex(SYNCHRONIZATION_MUTEX_NAME);
-			this.PrimaryCheckpointReachedEvent = SCommon.CreateHandle_m.CreateNamedEvent(PRIMARY_CHECKPOINT_REACHED_EVENT_NAME);
-
 			ProcMain.WriteLog("Waiting to register this server instance.");
 
-			this.SynchronizationMutex.WaitOne();
-			this.WSICounter = new WindowsSessionInstanceCounter();
-			this.SynchronizationMutex.ReleaseMutex();
+			Atomic(() =>
+			{
+				for (int slotIndex = 0; slotIndex < INSTANCE_SLOT_COUNT_MAX; slotIndex++)
+				{
+					Mutex slotMutex = SCommon.CreateHandle_m.CreateMutex(GetIndexedObjectName(INSTANCE_SLOT_MUTEX_NAME_PREFIX, slotIndex));
 
-			ProcMain.WriteLog("Server instance registered.");
+					if (slotMutex.WaitOne(0))
+					{
+						this.InstanceSlotMutex = slotMutex;
+						this.CheckpointMutex = SCommon.CreateHandle_m.CreateMutex(GetIndexedObjectName(CHECKPOINT_MUTEX_NAME_PREFIX, slotIndex));
+						this.StandbyMutex = SCommon.CreateHandle_m.CreateMutex(GetIndexedObjectName(STANDBY_MUTEX_NAME_PREFIX, slotIndex));
+						this.InstanceSlotIndex = slotIndex;
+						this.CheckpointReachedEvent = SCommon.CreateHandle_m.CreateNamedEvent(CHECKPOINT_REACHED_EVENT_NAME);
+
+						ProcMain.WriteLog($"Server instance registered in slot {this.InstanceSlotIndex}.");
+
+						return;
+					}
+					slotMutex.Dispose();
+				}
+				throw new Exception($"No free server instance slots are available (limit: {INSTANCE_SLOT_COUNT_MAX}).");
+			});
 		}
 
 		public void WaitForSyncIfNeeded()
 		{
-			this.PrimaryCheckpointMutex.WaitOne();
-			this.PrimaryCheckpointReachedEvent.Set();
+			this.CheckpointMutex.WaitOne();
+			this.CheckpointReachedEvent.Set();
 
-			if (!this.SynchronizationMutex.WaitOne(0))
+			if (!this.StandbyMutex.WaitOne(0))
 			{
-				ProcMain.WriteLog("Primary server entered standby mode.");
+				ProcMain.WriteLog("This server entered standby for synchronization.");
 
-				this.SynchronizationMutex.WaitOne();
+				this.StandbyMutex.WaitOne();
 
-				ProcMain.WriteLog("Primary server resumed from standby mode.");
+				ProcMain.WriteLog("This server resumed from standby.");
 			}
-			this.PrimaryCheckpointMutex.ReleaseMutex();
-			this.SynchronizationMutex.ReleaseMutex();
+			this.CheckpointMutex.ReleaseMutex();
+			this.StandbyMutex.ReleaseMutex();
 		}
 
 		/// <summary>
-		/// ★2サーバー同期処理
-		/// 副サーバーから主サーバーに待機を要求し、主サーバーが待機している間に指定された同期処理を実行します。
-		/// 待機を要求する相手のサーバーが停止している場合は同期しつつ、そのまま実行します。
-		/// 主サーバーから呼び出し、副サーバーを待機させた状態で同期処理を実行することもできます。
+		/// ★同期処理
+		/// 本サーバーから稼働中の全ての他サーバーに待機を要求し、他サーバーが待機している間に指定された同期処理を実行します。
+		/// 稼働中の他サーバーが存在しない場合は同期しつつ、そのまま実行します。
 		/// </summary>
-		/// <param name="routine">同期処理</param>
-		public void Run(Action routine)
+		/// <param name="synchronizationAction">同期処理</param>
+		public void Run(Action synchronizationAction)
 		{
-			ProcMain.WriteLog("Secondary server initiated standby request to primary server.");
+			ProcMain.WriteLog("This server requested synchronization with the other server instances.");
 
-			this.SynchronizationMutex.WaitOne();
+			this.CheckpointMutex.WaitOne();
 
-			while (this.PrimaryCheckpointMutex.WaitOne(0))
+			Atomic(() =>
 			{
-				this.PrimaryCheckpointMutex.ReleaseMutex();
+				var peerCheckpointMutexes = new Mutex[INSTANCE_SLOT_COUNT_MAX];
+				var peerStandbyMutexes = new Mutex[INSTANCE_SLOT_COUNT_MAX];
+				var peerSlotMutexes = new Mutex[INSTANCE_SLOT_COUNT_MAX];
 
-				int wsiCount = this.WSICounter.GetCount();
-				if (wsiCount == 1)
+				for (int slotIndex = 0; slotIndex < INSTANCE_SLOT_COUNT_MAX; slotIndex++)
 				{
-					ProcMain.WriteLog("One server instance detected. Proceeding without waiting for standby.");
+					if (slotIndex == this.InstanceSlotIndex)
+						continue;
 
-					break;
+					peerCheckpointMutexes[slotIndex] = SCommon.CreateHandle_m.CreateMutex(GetIndexedObjectName(CHECKPOINT_MUTEX_NAME_PREFIX, slotIndex));
+					peerStandbyMutexes[slotIndex] = SCommon.CreateHandle_m.CreateMutex(GetIndexedObjectName(STANDBY_MUTEX_NAME_PREFIX, slotIndex));
+					peerSlotMutexes[slotIndex] = SCommon.CreateHandle_m.CreateMutex(GetIndexedObjectName(INSTANCE_SLOT_MUTEX_NAME_PREFIX, slotIndex));
+
+					peerStandbyMutexes[slotIndex].WaitOne();
+
+					while (peerCheckpointMutexes[slotIndex].WaitOne(0))
+					{
+						peerCheckpointMutexes[slotIndex].ReleaseMutex();
+
+						if (peerSlotMutexes[slotIndex].WaitOne(0))
+						{
+							peerSlotMutexes[slotIndex].ReleaseMutex();
+							break;
+						}
+						this.CheckpointReachedEvent.WaitOne(2000); // rough limit
+					}
 				}
 
-				this.PrimaryCheckpointReachedEvent.WaitOne(2000); // rough limit
-			}
+				ProcMain.WriteLog("All other running server instances are on standby.");
+				ProcMain.WriteLog("Running the synchronization action.");
 
-			ProcMain.WriteLog("Secondary server confirmed primary server is in standby mode.");
-			ProcMain.WriteLog("Secondary server started synchronization process.");
+				try
+				{
+					synchronizationAction();
+				}
+				finally
+				{
+					ProcMain.WriteLog("The synchronization action has ended.");
+					ProcMain.WriteLog("Releasing the other server instances from standby.");
 
-			try
-			{
-				routine();
-			}
-			finally
-			{
-				this.SynchronizationMutex.ReleaseMutex();
+					for (int slotIndex = 0; slotIndex < INSTANCE_SLOT_COUNT_MAX; slotIndex++)
+					{
+						if (slotIndex == this.InstanceSlotIndex)
+							continue;
 
-				ProcMain.WriteLog("Secondary server completed synchronization process.");
-			}
+						peerStandbyMutexes[slotIndex].ReleaseMutex();
+
+						peerCheckpointMutexes[slotIndex].Dispose();
+						peerStandbyMutexes[slotIndex].Dispose();
+						peerSlotMutexes[slotIndex].Dispose();
+
+						peerCheckpointMutexes[slotIndex] = null;
+						peerStandbyMutexes[slotIndex] = null;
+						peerSlotMutexes[slotIndex] = null;
+					}
+
+					this.CheckpointMutex.ReleaseMutex();
+
+					ProcMain.WriteLog("Standby requests released.");
+				}
+			});
+		}
+
+		private static string GetIndexedObjectName(string namePrefix, int index)
+		{
+			return $"{namePrefix}_{index}";
 		}
 
 		public void Dispose()
 		{
-			if (this.PrimaryCheckpointMutex != null)
+			if (this.InstanceSlotMutex != null)
 			{
-				this.PrimaryCheckpointMutex.Dispose();
-				this.SynchronizationMutex.Dispose();
-				this.PrimaryCheckpointReachedEvent.Dispose();
-				this.WSICounter.Dispose();
+				ProcMain.WriteLog($"Unregistering the server instance in slot {this.InstanceSlotIndex}.");
 
-				this.PrimaryCheckpointMutex = null;
-				this.SynchronizationMutex = null;
-				this.PrimaryCheckpointReachedEvent = null;
-				this.WSICounter = null;
+				this.InstanceSlotMutex.ReleaseMutex();
+
+				this.InstanceSlotMutex.Dispose();
+				this.CheckpointMutex.Dispose();
+				this.StandbyMutex.Dispose();
+				this.CheckpointReachedEvent.Dispose();
+
+				this.InstanceSlotMutex = null;
+				this.CheckpointMutex = null;
+				this.StandbyMutex = null;
+				this.CheckpointReachedEvent = null;
+
+				ProcMain.WriteLog($"Server instance in slot {this.InstanceSlotIndex} unregistered.");
 			}
 		}
 
-		private class WindowsSessionInstanceCounter : IDisposable
+		private static void Atomic(Action action)
 		{
-			private const string COUNTER_MUTEX_NAME = "HTTCmdTACT_WindowsSessionInstanceCounter_COUNTER_MUTEX_NAME_{a4ac40f9-c871-42fc-932e-822659b844f4}";
-			private const string INSTANCE_SLOT_MUTEX_NAME_PREFIX = "HTTCmdTACT_WindowsSessionInstanceCounter_INSTANCE_SLOT_MUTEX_NAME_PREFIX_{7538cda8-7007-4048-88e6-7293fd4ee478}";
-			private const int INSTANCE_SLOT_COUNT_MAX = 30; // rough limit
-
-			private Mutex OwnedMutex;
-			private int OwnedSlotNo;
-
-			public WindowsSessionInstanceCounter()
+			using (var coordinatorMutex = SCommon.CreateHandle_m.CreateMutex(COORDINATOR_MUTEX_NAME))
 			{
-				Atomic(() =>
+				coordinatorMutex.WaitOne();
+				try
 				{
-					for (int slotNo = 1; slotNo <= INSTANCE_SLOT_COUNT_MAX; slotNo++)
-					{
-						Mutex mutex = SCommon.CreateHandle_m.CreateMutex(GetInstanceSlotMutexName(slotNo));
-
-						if (mutex.WaitOne(0))
-						{
-							this.OwnedMutex = mutex;
-							this.OwnedSlotNo = slotNo;
-							return;
-						}
-						mutex.Dispose();
-					}
-					throw new InvalidOperationException("インスタンスが多すぎます。");
-				});
-			}
-
-			public int GetCount()
-			{
-				int count = 0;
-
-				Atomic(() =>
+					action();
+				}
+				finally
 				{
-					for (int slotNo = 1; slotNo <= INSTANCE_SLOT_COUNT_MAX; slotNo++)
-					{
-						if (slotNo == this.OwnedSlotNo)
-						{
-							count++;
-							continue;
-						}
-
-						using (Mutex mutex = SCommon.CreateHandle_m.CreateMutex(GetInstanceSlotMutexName(slotNo)))
-						{
-							if (mutex.WaitOne(0))
-								mutex.ReleaseMutex();
-							else
-								count++;
-						}
-					}
-				});
-
-				return count;
-			}
-
-			private static string GetInstanceSlotMutexName(int slotNo)
-			{
-				return $"{INSTANCE_SLOT_MUTEX_NAME_PREFIX}_{slotNo}";
-			}
-
-			public void Dispose()
-			{
-				Atomic(() =>
-				{
-					if (this.OwnedMutex != null)
-					{
-						this.OwnedMutex.ReleaseMutex();
-						this.OwnedMutex.Dispose();
-						this.OwnedMutex = null;
-						this.OwnedSlotNo = 0;
-					}
-				});
-			}
-
-			private static void Atomic(Action routine)
-			{
-				using (Mutex m = SCommon.CreateHandle_m.CreateMutex(COUNTER_MUTEX_NAME))
-				{
-					m.WaitOne();
-					try
-					{
-						routine();
-					}
-					finally
-					{
-						m.ReleaseMutex();
-					}
+					coordinatorMutex.ReleaseMutex();
 				}
 			}
 		}
