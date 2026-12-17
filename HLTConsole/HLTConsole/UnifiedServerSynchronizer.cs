@@ -81,6 +81,7 @@ namespace HLTStudio
 			ProcMain.WriteLog("This server requested synchronization with the other server instances.");
 
 			this.CheckpointMutex.WaitOne();
+			this.CheckpointReachedEvent.Set();
 
 			Atomic(() =>
 			{
