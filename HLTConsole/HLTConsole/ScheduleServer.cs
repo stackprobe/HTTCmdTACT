@@ -26,7 +26,7 @@ namespace HLTStudio
 				LastCheckTime = now;
 			}
 
-			TwinServerSynchronizer.Self.WaitForSyncIfNeeded();
+			UnifiedServerSynchronizer.Self.WaitForSyncIfNeeded();
 
 			// Catch up one second at a time and run any actions due for each second.
 			{

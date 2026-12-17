@@ -8,9 +8,9 @@ using HLTStudio.Commons;
 
 namespace HLTStudio
 {
-	public class TwinServerSynchronizer : IDisposable
+	public class UnifiedServerSynchronizer : IDisposable
 	{
-		public static TwinServerSynchronizer Self;
+		public static UnifiedServerSynchronizer Self;
 
 		private const string PRIMARY_CHECKPOINT_MUTEX_NAME = "HTTCmdTACT_PRIMARY_CHECKPOINT_MUTEX_NAME_{73d5c566-32ee-44bd-828d-32c7b70eccbb}";
 		private const string SYNCHRONIZATION_MUTEX_NAME = "HTTCmdTACT_SYNCHRONIZATION_MUTEX_NAME_{f51b5cb6-b741-481d-97de-acdaa711468a}";
@@ -21,7 +21,7 @@ namespace HLTStudio
 		private EventWaitHandle PrimaryCheckpointReachedEvent;
 		private WindowsSessionInstanceCounter WSICounter;
 
-		public TwinServerSynchronizer()
+		public UnifiedServerSynchronizer()
 		{
 			this.PrimaryCheckpointMutex = SCommon.CreateHandle_m.CreateMutex(PRIMARY_CHECKPOINT_MUTEX_NAME);
 			this.SynchronizationMutex = SCommon.CreateHandle_m.CreateMutex(SYNCHRONIZATION_MUTEX_NAME);
