@@ -75,8 +75,8 @@ namespace HLTStudio
 		/// 本サーバーから稼働中の全ての他サーバーに待機を要求し、他サーバーが待機している間に指定された同期処理を実行します。
 		/// 稼働中の他サーバーが存在しない場合は同期しつつ、そのまま実行します。
 		/// </summary>
-		/// <param name="synchronizationAction">同期処理</param>
-		public void Run(Action synchronizationAction)
+		/// <param name="routine">同期処理</param>
+		public void Run(Action routine)
 		{
 			ProcMain.WriteLog("This server requested synchronization with the other server instances.");
 
@@ -118,7 +118,7 @@ namespace HLTStudio
 
 				try
 				{
-					synchronizationAction();
+					routine();
 				}
 				finally
 				{
@@ -160,6 +160,7 @@ namespace HLTStudio
 				ProcMain.WriteLog($"Unregistering the server instance in slot {this.InstanceSlotIndex}.");
 
 				this.InstanceSlotMutex.ReleaseMutex();
+				this.CheckpointReachedEvent.Set();
 
 				this.InstanceSlotMutex.Dispose();
 				this.CheckpointMutex.Dispose();
